@@ -5227,6 +5227,11 @@ async function renderChatPage(convId, branchId, dayKey, occurrenceId) {
               h('span', { class: 'sdk-meta small muted' }, m.source || ''),
               h('span', { class: 'sdk-meta small' }, m.status),
               m.error ? h('div', { class: 'sdk-err-msg small' }, truncate(m.error, 200)) : null,
+              m.errorClassification ? h(
+                'div',
+                { class: 'sdk-meta small muted' },
+                m.errorClassification,
+              ) : null,
             )),
           ),
     );
@@ -5453,8 +5458,32 @@ async function renderChatPage(convId, branchId, dayKey, occurrenceId) {
       case 'session.mcp_server_status_changed':
         if (d.serverName) {
           const existing = s.mcpServers.find((m) => m.name === d.serverName);
-          if (existing) existing.status = d.status ?? existing.status;
-          else s.mcpServers.push({ name: d.serverName, status: d.status ?? 'unknown' });
+
+          if (existing) {
+            existing.status = d.status ?? existing.status;
+
+            if (d.status === 'connected') {
+              existing.error = undefined;
+              existing.errorClassification = undefined;
+            } else {
+              if (d.error !== undefined) existing.error = d.error;
+              if (d.errorClassification !== undefined) {
+                existing.errorClassification = d.errorClassification;
+              }
+            }
+          } else {
+            s.mcpServers.push({
+              name: d.serverName,
+              status: d.status ?? 'unknown',
+              ...(d.status !== 'connected' && d.error !== undefined
+                ? { error: d.error }
+                : {}),
+              ...(d.status !== 'connected' && d.errorClassification !== undefined
+                ? { errorClassification: d.errorClassification }
+                : {}),
+            });
+          }
+
           changed = true;
         }
         break;

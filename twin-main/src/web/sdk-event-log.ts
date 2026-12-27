@@ -49,7 +49,10 @@ import { join, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { REPO_DATA_DIR } from '../config.js';
 import { getLogger } from '../log.js';
-import { stringifyDiagnostic } from '../diagnostic-redaction.js';
+import {
+  redactDiagnosticText,
+  stringifyDiagnostic,
+} from '../diagnostic-redaction.js';
 
 const slog = getLogger('sdk-event-log');
 
@@ -93,6 +96,7 @@ export interface McpServerInfo {
   status: string;
   source?: string;
   error?: string;
+  errorClassification?: string;
 }
 
 export interface SkillInfo {
@@ -1255,11 +1259,48 @@ export function applyEventToSnapshot(snap: SdkSnapshot, ev: unknown): void {
       return;
     }
     case 'session.mcp_server_status_changed': {
-      const d = (e.data ?? {}) as { serverName?: string; status?: string };
+      const d = (e.data ?? {}) as {
+        serverName?: string;
+        status?: string;
+        error?: string;
+        errorClassification?: string;
+      };
+
       if (!d.serverName) return;
+
+      const sanitizedError =
+        d.error !== undefined ? redactDiagnosticText(d.error) : undefined;
+
       const existing = snap.mcpServers.find((s) => s.name === d.serverName);
-      if (existing) existing.status = d.status ?? existing.status;
-      else snap.mcpServers.push({ name: d.serverName, status: d.status ?? 'unknown' });
+
+      if (existing) {
+        existing.status = d.status ?? existing.status;
+
+        if (d.status === 'connected') {
+          existing.error = undefined;
+          existing.errorClassification = undefined;
+        } else {
+          if (sanitizedError !== undefined) {
+            existing.error = sanitizedError;
+          }
+
+          if (d.errorClassification !== undefined) {
+            existing.errorClassification = d.errorClassification;
+          }
+        }
+      } else {
+        snap.mcpServers.push({
+          name: d.serverName,
+          status: d.status ?? 'unknown',
+          ...(d.status !== 'connected' && sanitizedError !== undefined
+            ? { error: sanitizedError }
+            : {}),
+          ...(d.status !== 'connected' && d.errorClassification !== undefined
+            ? { errorClassification: d.errorClassification }
+            : {}),
+        });
+      }
+
       return;
     }
     case 'session.custom_agents_updated': {
