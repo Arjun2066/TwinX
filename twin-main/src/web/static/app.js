@@ -5466,7 +5466,10 @@ async function renderChatPage(convId, branchId, dayKey, occurrenceId) {
               existing.error = undefined;
               existing.errorClassification = undefined;
             } else {
-              if (d.error !== undefined) existing.error = d.error;
+              if (d.error !== undefined) {
+                existing.error = d.error;
+                existing.errorClassification = d.errorClassification;
+              }
               if (d.errorClassification !== undefined) {
                 existing.errorClassification = d.errorClassification;
               }

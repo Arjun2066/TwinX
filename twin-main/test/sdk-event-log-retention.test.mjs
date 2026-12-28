@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   existsSync,
   mkdirSync,
@@ -19,26 +20,59 @@ import { tmpdir } from 'node:os';
 import { configureRepoDataDir, REPO_DATA_DIR } from '../dist/config.js';
 import { configureLogDir, flushLogs } from '../dist/log.js';
 import { ConversationWorker } from '../dist/agent/worker.js';
-import { SdkEventLog, SDK_EVENT_LOG_LIMITS } from '../dist/web/sdk-event-log.js';
+import { applyEventToSnapshot, emptySnapshot, SdkEventLog, SDK_EVENT_LOG_LIMITS } from '../dist/web/sdk-event-log.js';
 import { SseBroker } from '../dist/web/sse-broker.js';
 
-test('Live MCP status reducer retains and clears server diagnostics', () => {
-  const appJs = readFileSync(new URL('../src/web/static/app.js', import.meta.url), 'utf8');
-  const reducerStart = appJs.indexOf('function reduceSnapshot(');
-  assert.ok(reducerStart >= 0, 'expected live snapshot reducer');
-  const reducer = appJs.slice(reducerStart);
-  const branch = reducer.match(
-    /^([ \t]*)case 'session\.mcp_server_status_changed':([\s\S]*?)(?=^\1(?:case |default:|\}))/m,
-  );
-  assert.ok(branch, 'expected MCP status branch');
-  const body = branch[2];
-  assert.match(body, /existing\.error\s*=\s*d\.error\b/);
-  assert.match(body, /existing\.errorClassification\s*=\s*d\.errorClassification\b/);
-  assert.match(body, /if\s*\(d\.status\s*===\s*'connected'\)\s*\{\s*existing\.error\s*=\s*undefined;\s*existing\.errorClassification\s*=\s*undefined;/);
-  assert.match(body, /s\.mcpServers\.push\(\{[\s\S]*?\{\s*error:\s*d\.error\s*\}/);
-  assert.match(body, /s\.mcpServers\.push\(\{[\s\S]*?\{\s*errorClassification:\s*d\.errorClassification\s*\}/);
+test('Snapshot MCP status reducer updates diagnostic pairs across transitions', () => {
+  const snapshot = emptySnapshot('conv-mcp');
+  const update = (data) => applyEventToSnapshot(snapshot, {
+    type: 'session.mcp_server_status_changed', data,
+  });
+  update({ serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' });
+  const server = snapshot.mcpServers[0];
+  assert.equal(server.error, 'first');
+  assert.equal(server.errorClassification, 'connection');
+  update({ serverName: 'new', status: 'failed' });
+  assert.equal(server.error, 'first');
+  assert.equal(server.errorClassification, 'connection');
+  update({ serverName: 'new', status: 'failed', error: 'second' });
+  assert.equal(server.error, 'second');
+  assert.equal(server.errorClassification, undefined);
+  update({ serverName: 'new', status: 'failed', error: 'third', errorClassification: 'timeout' });
+  update({ serverName: 'new', status: 'connected' });
+  assert.equal(server.error, undefined);
+  assert.equal(server.errorClassification, undefined);
 });
 
+test('Live MCP status reducer updates diagnostic pairs across transitions', () => {
+  const appJs = readFileSync(new URL('../src/web/static/app.js', import.meta.url), 'utf8');
+  const start = appJs.indexOf('  function reduceSnapshot(msg) {');
+  const end = appJs.indexOf('  function onSdkMessage(msg) {', start);
+  assert.ok(start >= 0 && end > start, 'expected live reducer and following handler');
+  const sdkSnapshot = { mcpServers: [] };
+  const reduceSnapshot = runInNewContext(appJs.slice(start, end) + '\nreduceSnapshot;', { sdkSnapshot });
+  const update = (data) => reduceSnapshot({ type: 'session.mcp_server_status_changed', data });
+
+  assert.equal(update({ serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' }), true);
+  const server = sdkSnapshot.mcpServers[0];
+  assert.equal(server.name, 'new');
+  assert.equal(server.error, 'first');
+  assert.equal(server.errorClassification, 'connection');
+
+  update({ serverName: 'new', status: 'failed' });
+  assert.equal(server.error, 'first');
+  assert.equal(server.errorClassification, 'connection');
+
+  update({ serverName: 'new', status: 'failed', error: 'second' });
+  assert.equal(server.error, 'second');
+  assert.equal(server.errorClassification, undefined);
+
+  update({ serverName: 'new', status: 'failed', error: 'third', errorClassification: 'timeout' });
+  update({ serverName: 'new', status: 'connected' });
+  assert.equal(server.status, 'connected');
+  assert.equal(server.error, undefined);
+  assert.equal(server.errorClassification, undefined);
+});
 function utcDayOffset(daysAgo) {
   return new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
 }

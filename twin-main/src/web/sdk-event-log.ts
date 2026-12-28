@@ -1282,6 +1282,7 @@ export function applyEventToSnapshot(snap: SdkSnapshot, ev: unknown): void {
         } else {
           if (sanitizedError !== undefined) {
             existing.error = sanitizedError;
+            existing.errorClassification = d.errorClassification;
           }
 
           if (d.errorClassification !== undefined) {
