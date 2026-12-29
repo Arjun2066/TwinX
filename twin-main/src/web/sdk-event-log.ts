@@ -1255,21 +1255,42 @@ export function applyEventToSnapshot(snap: SdkSnapshot, ev: unknown): void {
     }
     case 'session.mcp_servers_loaded': {
       const d = (e.data ?? {}) as { servers?: McpServerInfo[] };
-      if (Array.isArray(d.servers)) snap.mcpServers = d.servers.map((s) => ({ ...s }));
+      if (Array.isArray(d.servers)) {
+        snap.mcpServers = d.servers.map((s) => {
+          const entry: McpServerInfo = { ...s };
+          if (typeof s.error === 'string' && s.error.length > 0) {
+            entry.error = redactDiagnosticText(s.error);
+          } else {
+            delete entry.error;
+          }
+          if (typeof s.errorClassification === 'string' && s.errorClassification.length > 0) {
+            entry.errorClassification = redactDiagnosticText(s.errorClassification);
+          } else {
+            delete entry.errorClassification;
+          }
+          return entry;
+        });
+      }
       return;
     }
     case 'session.mcp_server_status_changed': {
       const d = (e.data ?? {}) as {
         serverName?: string;
         status?: string;
-        error?: string;
-        errorClassification?: string;
+        error?: unknown;
+        errorClassification?: unknown;
       };
 
       if (!d.serverName) return;
 
       const sanitizedError =
-        d.error !== undefined ? redactDiagnosticText(d.error) : undefined;
+        typeof d.error === 'string' && d.error.length > 0
+          ? redactDiagnosticText(d.error)
+          : undefined;
+      const sanitizedClassification =
+        typeof d.errorClassification === 'string' && d.errorClassification.length > 0
+          ? redactDiagnosticText(d.errorClassification)
+          : undefined;
 
       const existing = snap.mcpServers.find((s) => s.name === d.serverName);
 
@@ -1277,17 +1298,13 @@ export function applyEventToSnapshot(snap: SdkSnapshot, ev: unknown): void {
         existing.status = d.status ?? existing.status;
 
         if (d.status === 'connected') {
-          existing.error = undefined;
-          existing.errorClassification = undefined;
-        } else {
-          if (sanitizedError !== undefined) {
-            existing.error = sanitizedError;
-            existing.errorClassification = d.errorClassification;
-          }
-
-          if (d.errorClassification !== undefined) {
-            existing.errorClassification = d.errorClassification;
-          }
+          delete existing.error;
+          delete existing.errorClassification;
+        } else if (sanitizedError !== undefined || sanitizedClassification !== undefined) {
+          if (sanitizedError !== undefined) existing.error = sanitizedError;
+          else delete existing.error;
+          if (sanitizedClassification !== undefined) existing.errorClassification = sanitizedClassification;
+          else delete existing.errorClassification;
         }
       } else {
         snap.mcpServers.push({
@@ -1296,8 +1313,8 @@ export function applyEventToSnapshot(snap: SdkSnapshot, ev: unknown): void {
           ...(d.status !== 'connected' && sanitizedError !== undefined
             ? { error: sanitizedError }
             : {}),
-          ...(d.status !== 'connected' && d.errorClassification !== undefined
-            ? { errorClassification: d.errorClassification }
+          ...(d.status !== 'connected' && sanitizedClassification !== undefined
+            ? { errorClassification: sanitizedClassification }
             : {}),
         });
       }

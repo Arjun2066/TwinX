@@ -35,43 +35,91 @@ test('Snapshot MCP status reducer updates diagnostic pairs across transitions', 
   update({ serverName: 'new', status: 'failed' });
   assert.equal(server.error, 'first');
   assert.equal(server.errorClassification, 'connection');
+  // Non-string/empty fields are ignored safely without throwing or clearing retained diagnostics.
+  update({ serverName: 'new', status: 'failed', error: null, errorClassification: '' });
+  assert.equal(server.error, 'first');
+  assert.equal(server.errorClassification, 'connection');
+  // New error without classification clears stale classification.
   update({ serverName: 'new', status: 'failed', error: 'second' });
   assert.equal(server.error, 'second');
   assert.equal(server.errorClassification, undefined);
-  update({ serverName: 'new', status: 'failed', error: 'third', errorClassification: 'timeout' });
-  update({ serverName: 'new', status: 'connected' });
+  // New classification without error clears stale error.
+  update({ serverName: 'new', status: 'failed', errorClassification: 'timeout' });
+  assert.equal(server.error, undefined);
+  assert.equal(server.errorClassification, 'timeout');
+  // Direct snapshot application redacts credentials in both error and errorClassification.
+  update({
+    serverName: 'new',
+    status: 'failed',
+    error: 'Auth failed: Bearer direct-secret-1',
+    errorClassification: 'Bearer direct-secret-2',
+  });
+  assert.ok(server.error.includes('[redacted credential]'));
+  assert.ok(!server.error.includes('direct-secret-1'));
+  assert.ok(server.errorClassification.includes('[redacted credential]'));
+  assert.ok(!server.errorClassification.includes('direct-secret-2'));
+  // Recovery clears both fields even if stray failure fields are present.
+  update({ serverName: 'new', status: 'connected', error: 'stale', errorClassification: 'timeout' });
+  assert.equal(server.status, 'connected');
   assert.equal(server.error, undefined);
   assert.equal(server.errorClassification, undefined);
+  // Newly discovered connected server ignores stray failure fields.
+  update({ serverName: 'healthy', status: 'connected', error: 'ignored', errorClassification: 'ignored' });
+  const healthy = snapshot.mcpServers.find((s) => s.name === 'healthy');
+  assert.equal(healthy.status, 'connected');
+  assert.equal(healthy.error, undefined);
+  assert.equal(healthy.errorClassification, undefined);
+
+  // Initial mcp_servers_loaded snapshots also redact credentials in failure diagnostics.
+  applyEventToSnapshot(snapshot, {
+    type: 'session.mcp_servers_loaded',
+    data: {
+      servers: [
+        {
+          name: 'loaded',
+          status: 'failed',
+          error: 'Auth failed: Bearer loaded-secret-1',
+          errorClassification: 'Bearer loaded-secret-2',
+        },
+        { name: 'clean', status: 'connected', error: '', errorClassification: null },
+      ],
+    },
+  });
+  const loaded = snapshot.mcpServers.find((s) => s.name === 'loaded');
+  assert.ok(loaded.error.includes('[redacted credential]'));
+  assert.ok(!loaded.error.includes('loaded-secret-1'));
+  assert.ok(loaded.errorClassification.includes('[redacted credential]'));
+  assert.ok(!loaded.errorClassification.includes('loaded-secret-2'));
+  const clean = snapshot.mcpServers.find((s) => s.name === 'clean');
+  assert.equal(clean.error, undefined);
+  assert.equal(clean.errorClassification, undefined);
 });
 
-test('Live MCP status reducer updates diagnostic pairs across transitions', () => {
+test('Live MCP status reducer matches snapshot reducer across transitions', () => {
   const appJs = readFileSync(new URL('../src/web/static/app.js', import.meta.url), 'utf8');
   const start = appJs.indexOf('  function reduceSnapshot(msg) {');
   const end = appJs.indexOf('  function onSdkMessage(msg) {', start);
   assert.ok(start >= 0 && end > start, 'expected live reducer and following handler');
   const sdkSnapshot = { mcpServers: [] };
+  const snapshot = emptySnapshot('conv-mcp-parity');
   const reduceSnapshot = runInNewContext(appJs.slice(start, end) + '\nreduceSnapshot;', { sdkSnapshot });
-  const update = (data) => reduceSnapshot({ type: 'session.mcp_server_status_changed', data });
+  const steps = [
+    { serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' },
+    { serverName: 'new', status: 'failed' },
+    { serverName: 'new', status: 'failed', error: null, errorClassification: '' },
+    { serverName: 'new', status: 'failed', error: 'second' },
+    { serverName: 'new', status: 'failed', errorClassification: 'timeout' },
+    { serverName: 'new', status: 'failed', error: 'third', errorClassification: 'authentication' },
+    { serverName: 'new', status: 'connected', error: 'stale', errorClassification: 'authentication' },
+    { serverName: 'healthy', status: 'connected', error: 'ignored', errorClassification: 'ignored' },
+  ];
 
-  assert.equal(update({ serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' }), true);
-  const server = sdkSnapshot.mcpServers[0];
-  assert.equal(server.name, 'new');
-  assert.equal(server.error, 'first');
-  assert.equal(server.errorClassification, 'connection');
-
-  update({ serverName: 'new', status: 'failed' });
-  assert.equal(server.error, 'first');
-  assert.equal(server.errorClassification, 'connection');
-
-  update({ serverName: 'new', status: 'failed', error: 'second' });
-  assert.equal(server.error, 'second');
-  assert.equal(server.errorClassification, undefined);
-
-  update({ serverName: 'new', status: 'failed', error: 'third', errorClassification: 'timeout' });
-  update({ serverName: 'new', status: 'connected' });
-  assert.equal(server.status, 'connected');
-  assert.equal(server.error, undefined);
-  assert.equal(server.errorClassification, undefined);
+  for (const data of steps) {
+    const event = { type: 'session.mcp_server_status_changed', data };
+    assert.equal(reduceSnapshot(event), true);
+    applyEventToSnapshot(snapshot, event);
+    assert.deepEqual(structuredClone(sdkSnapshot.mcpServers), snapshot.mcpServers);
+  }
 });
 function utcDayOffset(daysAgo) {
   return new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
