@@ -5468,7 +5468,16 @@ async function renderChatPage(convId, branchId, dayKey, occurrenceId) {
         changed = true;
         break;
       case 'session.mcp_servers_loaded':
-        s.mcpServers = Array.isArray(d.servers) ? d.servers.map((x) => ({ ...x })) : [];
+        s.mcpServers = Array.isArray(d.servers)
+          ? d.servers.map((x) => {
+              const entry = { ...x };
+              if (typeof entry.error !== 'string' || entry.error.length === 0) delete entry.error;
+              if (typeof entry.errorClassification !== 'string' || entry.errorClassification.length === 0) {
+                delete entry.errorClassification;
+              }
+              return entry;
+            })
+          : [];
         changed = true;
         break;
       case 'session.mcp_server_status_changed':

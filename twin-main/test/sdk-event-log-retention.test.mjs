@@ -103,19 +103,27 @@ test('Live MCP status reducer matches snapshot reducer across transitions', () =
   const sdkSnapshot = { mcpServers: [] };
   const snapshot = emptySnapshot('conv-mcp-parity');
   const reduceSnapshot = runInNewContext(appJs.slice(start, end) + '\nreduceSnapshot;', { sdkSnapshot });
-  const steps = [
-    { serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' },
-    { serverName: 'new', status: 'failed' },
-    { serverName: 'new', status: 'failed', error: null, errorClassification: '' },
-    { serverName: 'new', status: 'failed', error: 'second' },
-    { serverName: 'new', status: 'failed', errorClassification: 'timeout' },
-    { serverName: 'new', status: 'failed', error: 'third', errorClassification: 'authentication' },
-    { serverName: 'new', status: 'connected', error: 'stale', errorClassification: 'authentication' },
-    { serverName: 'healthy', status: 'connected', error: 'ignored', errorClassification: 'ignored' },
+  const events = [
+    {
+      type: 'session.mcp_servers_loaded',
+      data: {
+        servers: [
+          { name: 'init', status: 'failed', error: 'boot failed', errorClassification: 401 },
+          { name: 'empty', status: 'connected', error: '', errorClassification: null },
+        ],
+      },
+    },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed', error: 'first', errorClassification: 'connection' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed', error: null, errorClassification: '' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed', error: 'second' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed', errorClassification: 'timeout' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'failed', error: 'third', errorClassification: 'authentication' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'new', status: 'connected', error: 'stale', errorClassification: 'authentication' } },
+    { type: 'session.mcp_server_status_changed', data: { serverName: 'healthy', status: 'connected', error: 'ignored', errorClassification: 'ignored' } },
   ];
 
-  for (const data of steps) {
-    const event = { type: 'session.mcp_server_status_changed', data };
+  for (const event of events) {
     assert.equal(reduceSnapshot(event), true);
     applyEventToSnapshot(snapshot, event);
     assert.deepEqual(structuredClone(sdkSnapshot.mcpServers), snapshot.mcpServers);
